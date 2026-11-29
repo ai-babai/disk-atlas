@@ -67,6 +67,7 @@ import UniformTypeIdentifiers
     @Published var scanning = false { didSet { updateDuplicatePriority() } }
     @Published var progressCount = 0
     @Published var progressBytes: Int64 = 0
+    @Published var indexingScan = false
     @Published var progressMetadataBytes: Int64 = 0
     @Published var progressPath = ""
     @Published var error: String?
@@ -297,7 +298,9 @@ import UniformTypeIdentifiers
                 try await Task.sleep(for: .milliseconds(120))
                 let value = try await history.load(record)
                 loadingStage = "Готовим карту…"
-                let index = await Task.detached(priority: .userInitiated) { PresentationIndex(value) }.value
+                let index = try await Task.detached(priority: .userInitiated) {
+                    try PresentationIndex(value, cancellation: nil)
+                }.value
                 apply(value, index: index, historyID: record.id)
                 notice = L10n.text("Открыт сохранённый снимок")
             } catch { self.error = error.localizedDescription }
@@ -437,7 +440,7 @@ import UniformTypeIdentifiers
                 let job = Task.detached(priority: .userInitiated) { () throws -> PresentationIndex in
                     let filtered = try ViewFilter.apply(snapshot, options: settings)
                     try Task.checkCancellation()
-                    return PresentationIndex(filtered)
+                    return try PresentationIndex(filtered, cancellation: nil)
                 }
                 filterWorker = job
                 let result = try await job.value
@@ -495,8 +498,10 @@ import UniformTypeIdentifiers
         } ?? false
     }
 
+    private var canStartScan: Bool { !scanning && !preparing && !deletingHistory && !fileTrash.busy }
+
     func beginSelection() {
-        guard !scanning && !preparing && !deletingHistory && !fileTrash.busy else { return }
+        guard canStartScan else { return }
         showSourcePicker = true
     }
 
@@ -546,40 +551,34 @@ import UniformTypeIdentifiers
     func scan(_ path: String) { scan([path]) }
 
     func scan(_ paths: [String]) {
-        guard !scanning && !preparing && !deletingHistory && !fileTrash.busy else { return }
+        guard canStartScan else { return }
         let wantDuplicates = prepareDuplicateSearch && !duplicates.busy
         if wantDuplicates { duplicates.options = DuplicateOptions() }
         prepareDuplicateSearch = false
         scanning = true
         progressCount = 0
         progressBytes = 0
+        indexingScan = false
         progressMetadataBytes = 0
         progressPath = paths.joined(separator: " · ")
         notice = nil
         let token = ScanCancellation()
         cancellation = token
+        let started = Date()
         Task {
             do {
-                let prepared = try await Task.detached(priority: .userInitiated) {
-                    let scanned = try DiskScanner().scan(paths: paths, cancellation: token) { [weak self] update in
-                        Task { @MainActor in
-                            self?.progressCount = update.entries
-                            self?.progressBytes = update.bytes
-                            self?.progressMetadataBytes = update.metadataBytes
-                            self?.progressPath = update.currentPath
-                        }
-                    }
-                    return (scanned, PresentationIndex(scanned))
-                }.value
+                let prepared = try await scanAndIndex(paths, cancellation: token)
+                if token.isCancelled { throw CancellationError() }
                 let result = prepared.0
                 AppDiagnostics.shared.completed(
-                    .scan, seconds: result.elapsed, objects: result.entries.count, cancelled: result.cancelled)
-                if result.cancelled, snapshot != nil {
-                    notice = L10n.text("Анализ остановлен · предыдущий снимок сохранён")
-                } else {
-                    apply(result, index: prepared.1, metadataEstimate: progressMetadataBytes)
-                    if wantDuplicates { duplicates.prepare(result, id: activeHistoryID, autoStart: true) }
-                }
+                    .scan, seconds: result.elapsed, objects: result.entries.count, cancelled: false)
+                apply(result, index: prepared.1, metadataEstimate: progressMetadataBytes)
+                if wantDuplicates { duplicates.prepare(result, id: activeHistoryID, autoStart: true) }
+            } catch is CancellationError {
+                AppDiagnostics.shared.completed(
+                    .scan, seconds: Date().timeIntervalSince(started), objects: progressCount, cancelled: true)
+                notice = L10n.text(
+                    snapshot == nil ? "Анализ остановлен" : "Анализ остановлен · предыдущий снимок сохранён")
             } catch {
                 AppDiagnostics.shared.failed(.scanFailed)
                 self.error = error.localizedDescription
@@ -587,6 +586,25 @@ import UniformTypeIdentifiers
             scanning = false
             cancellation = nil
         }
+    }
+
+    private func scanAndIndex(_ paths: [String], cancellation token: ScanCancellation) async throws -> (
+        Snapshot, PresentationIndex
+    ) {
+        return try await Task.detached(priority: .userInitiated) {
+            let scanned = try DiskScanner().scan(paths: paths, cancellation: token) { [weak self] update in
+                Task { @MainActor in
+                    guard self?.cancellation === token else { return }
+                    self?.progressCount = update.entries
+                    self?.progressBytes = update.bytes
+                    self?.progressMetadataBytes = update.metadataBytes
+                    self?.progressPath = update.currentPath
+                }
+            }
+            if scanned.cancelled { throw CancellationError() }
+            await MainActor.run { self.indexingScan = true }
+            return (scanned, try PresentationIndex(scanned, cancellation: token))
+        }.value
     }
 
     func cancel() { cancellation?.cancel() }
@@ -755,7 +773,9 @@ import UniformTypeIdentifiers
                 try await Task.sleep(for: .milliseconds(120))
                 let value = try await Task.detached(priority: .userInitiated) { try Snapshot.load(from: url) }.value
                 loadingStage = "Готовим карту…"
-                let index = await Task.detached(priority: .userInitiated) { PresentationIndex(value) }.value
+                let index = try await Task.detached(priority: .userInitiated) {
+                    try PresentationIndex(value, cancellation: nil)
+                }.value
                 apply(value, index: index)
                 notice = L10n.text("Открыт сохранённый снимок")
             } catch { self.error = error.localizedDescription }

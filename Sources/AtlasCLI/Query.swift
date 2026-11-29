@@ -45,7 +45,7 @@ struct QueryOptions: ParsableArguments {
             selected = snapshot.rootEntry
         }
         context.update("indexing")
-        let index = PresentationIndex(snapshot)
+        let index = try PresentationIndex(snapshot, cancellation: context.scanCancellation)
         try context.check()
         context.update("querying")
         let rows = index.rows(
@@ -58,6 +58,7 @@ struct QueryOptions: ParsableArguments {
             "root": snapshot.root, "roots": snapshot.scanRoots, "selected": entryObject(selected), "entries": entries,
             "metric": metric, "sort": sort, "order": order, "status": snapshotStatus(snapshot),
             "issueCount": snapshot.issueCount, "cancelled": snapshot.cancelled,
+            "excludesSharedAPFSBlocks": snapshot.excludesSharedAPFSBlocks as Any? ?? NSNull(),
         ]) { _, new in new }
     }
 }
@@ -82,6 +83,7 @@ func summary(_ snapshot: Snapshot) -> [String: Any] {
         "logicalBytes": snapshot.rootEntry.logicalBytes, "fileCount": snapshot.rootEntry.fileCount,
         "entryCount": snapshot.entries.count, "elapsed": snapshot.elapsed, "cancelled": snapshot.cancelled,
         "status": snapshotStatus(snapshot), "issueCount": snapshot.issueCount,
+        "excludesSharedAPFSBlocks": snapshot.excludesSharedAPFSBlocks as Any? ?? NSNull(),
         "issues": (try? object(snapshot.issues)) ?? [], "largest": snapshot.children(of: 0).prefix(20).map(entryObject),
     ]
 }

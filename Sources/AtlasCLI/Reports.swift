@@ -55,9 +55,7 @@ func saveReport(_ report: DuplicateReport, to output: URL) throws {
     try savePrivate(data, to: output)
 }
 
-func saveSnapshot(_ snapshot: Snapshot, to output: URL) throws {
-    try savePrivate(Snapshot.encoder.encode(snapshot), to: output)
-}
+func saveSnapshot(_ snapshot: Snapshot, to output: URL) throws { try snapshot.save(to: output) }
 
 /// Publish a complete private file exclusively. A failed write cannot leave a partial export.
 private func savePrivate(_ data: Data, to output: URL) throws {

@@ -21,20 +21,40 @@ public struct BranchFacts: Sendable {
 /// Aggregated once off-main; inspector selection never walks the tree or touches the filesystem.
 public struct BranchFactsIndex: Sendable {
     private let values: [BranchFacts]
-    public init(_ snapshot: Snapshot) {
+    public init(_ snapshot: Snapshot) { try! self.init(snapshot, check: {}) }
+
+    init(_ snapshot: Snapshot, check: () throws -> Void) throws {
         let entries = snapshot.entries
-        var values = entries.map { BranchFacts(entry: $0, cancelled: snapshot.cancelled) }
-        for id in Self.partialEntries(snapshot) { values[id].partial = true }
+        var values: [BranchFacts] = []
+        values.reserveCapacity(entries.count)
+        for entry in entries {
+            if entry.id.isMultiple(of: 4096) { try check() }
+            values.append(BranchFacts(entry: entry, cancelled: snapshot.cancelled))
+        }
+        for id in try Self.partialEntries(snapshot, check: check) { values[id].partial = true }
         for entry in entries.reversed() {
+            if entry.id.isMultiple(of: 4096) { try check() }
             guard let parent = entry.parent else { continue }
             values[parent].include(values[entry.id], directory: entry.isDirectory)
         }
         if snapshot.issueCount > 0, !values.isEmpty { values[0].partial = true }
         self.values = values
     }
-    private static func partialEntries(_ snapshot: Snapshot) -> Set<Int> {
+    private static func partialEntries(_ snapshot: Snapshot, check: () throws -> Void) throws -> Set<Int> {
         guard !snapshot.issues.isEmpty else { return [] }
-        let paths = Dictionary(snapshot.entries.map { ($0.path, $0.id) }, uniquingKeysWith: { first, _ in first })
+        var candidates = Set<String>()
+        for issue in snapshot.issues {
+            var path = issue.path
+            while !path.isEmpty && candidates.insert(path).inserted {
+                path = (path as NSString).deletingLastPathComponent
+            }
+        }
+        // There are at most 200 retained scan issues. Index their ancestors only.
+        var paths: [String: Int] = [:]
+        for entry in snapshot.entries {
+            if entry.id.isMultiple(of: 4096) { try check() }
+            if candidates.contains(entry.path), paths[entry.path] == nil { paths[entry.path] = entry.id }
+        }
         return Set(snapshot.issues.compactMap { nearestParent($0.path, paths: paths) })
     }
     private static func nearestParent(_ path: String, paths: [String: Int]) -> Int? {

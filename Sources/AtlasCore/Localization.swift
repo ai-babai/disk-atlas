@@ -111,8 +111,6 @@ public enum L10n {
             "Click the map once for details. Double-click to enter a folder; arrows in the list expand its contents.",
         "«Крупные файлы» помогает найти самые большие объекты. «Дубликаты» показывает подтверждённые одинаковые копии; фильтры стоят слева от поиска.":
             "Largest files helps you find the biggest items. Duplicates shows confirmed identical copies; filters sit to the left of Search.",
-        "«На диске» — выделенные файлу блоки, «Размер файлов» — длина содержимого. APFS может разделять блоки между копиями: повторный объём не равен гарантированно освобождаемому месту.":
-            "On disk means allocated blocks; File size means content length. APFS can share blocks between copies, so duplicate size does not guarantee reclaimable space.",
         "Обычный анализ читает метаданные. Поиск дубликатов читает содержимое только после галочки «Найти дубликаты» или явного запуска проверки.":
             "An ordinary scan reads metadata. Duplicate checking reads contents only after you choose Find duplicates or explicitly start a check.",
         "Анализ и снимки остаются на Mac. Автоматическая телеметрия не отправляется. Обратная связь передаётся в Sentry только по кнопке «Отправить».":
@@ -230,8 +228,8 @@ public enum L10n {
         "Файлов с копиями: ": "Files with copies: ", "файлов с копиями": "files with copies",
         "Дубликаты внутри": "Duplicates inside",
         "Файлы с подтверждёнными копиями, включая вложенные папки": "Files with confirmed copies, including subfolders",
-        "На диске — выделенные файлу блоки. Размер файлов — длина содержимого. Сжатие и разреженные файлы уменьшают место на диске; APFS-копии могут разделять блоки.":
-            "On disk is the space allocated to a file. File size is the length of its contents. Compression and sparse files can use less disk space; APFS copies may share blocks.",
+        "«На диске» показывает блоки, учтённые за файлами. Общие блоки APFS и блоки с неизвестным размером исключены. «Размер файлов» показывает длину содержимого.":
+            "On disk shows the blocks attributed to files. Shared APFS blocks and blocks of unknown size are excluded. File size shows the length of the contents.",
         "Выбери копии для корзины.": "Select copies for Trash.",
         "Выбор не соответствует отчёту. Повтори поиск дубликатов.":
             "Selection does not match the report. Run duplicate search again.",
@@ -403,6 +401,12 @@ public enum L10n {
             "Overlapping folders merged: each file is counted once", "Выбрать": "Choose",
         "Выбери диск для анализа": "Choose a drive to analyze", "Выбери папку для анализа": "Choose folders to analyze",
         "Анализ остановлен · предыдущий снимок сохранён": "Scan stopped · previous snapshot kept",
+        "Анализ остановлен": "Scan stopped",
+        "Снимок слишком большой для доступной памяти.": "This snapshot is too large for available memory.",
+        "Анализ остановлен из-за нехватки памяти. Выбери меньше папок и запусти его снова.":
+            "The scan stopped because memory was low. Select fewer folders and try again.",
+        "занято без общих блоков APFS": "on disk excluding shared APFS blocks",
+        "старый расчёт · обнови анализ": "old totals · rescan to update",
         "Дождись завершения сканирования или останови его.": "Wait for the scan to finish or stop it first.",
         "Открыт сохранённый снимок": "Saved snapshot opened", "Снимок сохранён": "Snapshot saved",
         "Скопировано": "Copied", "Рабочий стол": "Desktop", "Музыка": "Music",

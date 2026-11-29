@@ -108,6 +108,10 @@ to delete them. `readContents` describes the original comparison; `report` and
 - Responses include `schemaVersion: 1`, `command` and `status`. Sizes are integer
   bytes, dates are ISO 8601. Internal child-ID arrays and file fingerprints are
   excluded from CLI query output. Snapshot/report files preserve the complete data.
+- In scan and inspect responses, `excludesSharedAPFSBlocks: true` means the
+  allocated totals omit shared or unconfirmed APFS blocks. `false` means no
+  blocks were excluded. `null` identifies a snapshot with legacy accounting.
+  `logicalBytes` still describes file content length.
 - Lists default to 20 records, maximum 500. `offset`, `returned`, `totalResults`,
   `nextOffset`, `truncated` describe the page. Offset is capped at 10,000 to bound
   query memory; at that cap `nextOffset` is null even if `truncated` is true.

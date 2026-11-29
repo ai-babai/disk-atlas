@@ -65,15 +65,8 @@ public actor ScanHistory {
             id: UUID(), roots: snapshot.scanRoots, created: snapshot.created, bytes: snapshot.rootEntry.bytes,
             logicalBytes: snapshot.rootEntry.logicalBytes, entryCount: snapshot.entries.count,
             elapsed: snapshot.elapsed, cancelled: snapshot.cancelled)
-        let encoded = try Snapshot.encoder.encode(snapshot)
-        guard encoded.count <= 2 * 1024 * 1024 * 1024 else {
-            throw AtlasError.message("Нужен обычный файл снимка размером до 2 ГБ.")
-        }
-        let compressed = try (encoded as NSData).compressed(using: .lzfse) as Data
         let target = url(for: record)
-        try compressed.write(to: target, options: .withoutOverwriting)
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: target.path)
-        record.archiveBytes = Int64(compressed.count)
+        record.archiveBytes = try SnapshotArchive.write(snapshot, to: target)
         current.append(record)
         current.sort { $0.created > $1.created }
         do { try saveManifest(current) } catch {
@@ -85,9 +78,7 @@ public actor ScanHistory {
     }
 
     public nonisolated func load(_ record: ScanHistoryRecord) async throws -> Snapshot {
-        let data = try Data(contentsOf: url(for: record))
-        let decoded = try (data as NSData).decompressed(using: .lzfse) as Data
-        return try Snapshot.decode(decoded)
+        try SnapshotArchive.read(from: url(for: record))
     }
 
     public func saveDuplicates(_ report: DuplicateReport, id: UUID) throws -> Int64 {

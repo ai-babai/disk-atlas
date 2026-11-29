@@ -126,6 +126,8 @@ public final class DuplicateControl: @unchecked Sendable {
     private var foregroundPaused = false
     private var pausedSince: Date?
     private var pausedSeconds: Double = 0
+    private let memoryBudget = ScanMemoryBudget()
+    private var checkpoints = 0
     public init() {}
     public func cancel() {
         condition.lock()
@@ -151,6 +153,8 @@ public final class DuplicateControl: @unchecked Sendable {
         defer { condition.unlock() }
         while !cancelled && (userPaused || foregroundPaused) { condition.wait() }
         if cancelled || Task<Never, Never>.isCancelled { throw CancellationError() }
+        if checkpoints.isMultiple(of: 4096) { try memoryBudget.check() }
+        checkpoints &+= 1
     }
     func elapsed(since start: Date) -> Double {
         condition.lock()

@@ -3,16 +3,18 @@ import Foundation
 extension Snapshot {
     func validateEntries() throws {
         // The parent-before-child invariant makes cycles impossible and keeps UI navigation safe.
-        var linked = Set<Int>()
+        var linked = [Bool](repeating: false, count: entries.count)
+        var linkedCount = 0
         for (index, entry) in self.entries.enumerated() {
             try validateEntry(entry, at: index)
             for child in entry.children {
-                guard child > index, child < self.entries.count, self.entries[child].parent == index,
-                    linked.insert(child).inserted
+                guard child > index, child < self.entries.count, self.entries[child].parent == index, !linked[child]
                 else { throw AtlasError.message("Нарушены связи снимка.") }
+                linked[child] = true
+                linkedCount += 1
             }
         }
-        guard linked.count == self.entries.count - 1, !self.scanRoots.isEmpty,
+        guard linkedCount == self.entries.count - 1, !self.scanRoots.isEmpty,
             self.scanRoots.allSatisfy({ $0.hasPrefix("/") })
         else { throw AtlasError.message("В снимке есть несвязанные объекты.") }
         try validateTotals()
@@ -54,7 +56,7 @@ extension Snapshot {
         for i in entries.indices {
             let entry = entries[i]
             if entry.isDirectory || entry.kind == .link { continue }
-            entries[i].kind = FileKind.classify(URL(fileURLWithPath: entry.path))
+            entries[i].kind = autoreleasepool { FileKind.classify(URL(fileURLWithPath: entry.path)) }
         }
     }
 }

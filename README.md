@@ -256,10 +256,13 @@ does not follow symlinks, and counts hard links once across selected roots. It
 has no deletion, moving, content execution, networking or privilege escalation
 operations. Protected directories can be skipped and appear in the issue list.
 
-- **On disk:** allocated blocks reported by `lstat.st_blocks × 512`.
+- **On disk:** allocated blocks attributable to individual files. APFS blocks
+  shared by clones and blocks without confirmed allocation are excluded. Rescan
+  to update totals from an older snapshot.
 - **File size:** logical bytes reported by `lstat.st_size`.
-- APFS clones, shared blocks, snapshots and purgeable space mean these values
-  are **not guaranteed reclaimable space**. Folder metadata blocks are excluded.
+- macOS reports actual volume capacity and free space separately. Folder metadata,
+  shared blocks, snapshots and purgeable space can differ from the file totals.
+  A file's size does not guarantee how much space deleting it will recover.
 - This is a scan over time, not an atomic filesystem snapshot; changing files
   can affect totals. The first 200 read errors are retained.
 

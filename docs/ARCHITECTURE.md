@@ -44,8 +44,14 @@ Snapshots are observations over time, not atomic filesystem snapshots. macOS
 permissions can exclude protected directories. File access guidance is optional:
 scan setup and skipped-path details link to System Settings, with explicit consent
 left to macOS and the user. There is no TCC database access, protected-file probe,
-automatic grant or mandatory Full Disk Access step. APFS clones and shared blocks mean
-allocated size is not a promise of reclaimable space.
+automatic grant or mandatory Full Disk Access step. When APFS reports shared
+blocks, the scanner attributes only blocks private to that file. When those
+attributes are unavailable, the potentially shared allocation is omitted.
+Volume capacity is read independently. Saved results without the new accounting
+marker are labeled as legacy. The scan and index check memory limits during work.
+Snapshot export and history stream bounded JSON batches, and history compresses
+them in one compatible LZFSE stream. The JSON decoder still needs the full
+snapshot. Its input limit depends on installed RAM and never exceeds 2 GiB.
 
 ## Explicit duplicate checking
 

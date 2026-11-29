@@ -64,6 +64,7 @@ public struct Snapshot: Codable, Sendable {
     public var issues: [ScanIssue]
     public var issueCount: Int
     public var cancelled: Bool
+    public var excludesSharedAPFSBlocks: Bool? = nil
     public var rootEntry: Entry { entries[0] }
     public var scanRoots: [String] { roots ?? [root] }
     public var isComposite: Bool { scanRoots.count > 1 }
@@ -82,22 +83,21 @@ public struct Snapshot: Codable, Sendable {
     }
 
     public func save(to url: URL, overwrite: Bool = false) throws {
-        let data = try Self.encoder.encode(self)
-        // Snapshot paths can be private. New exports are owner-readable only and
-        // O_EXCL makes the no-overwrite promise atomic, including symlink targets.
-        if overwrite {
-            // Only the GUI calls this after NSSavePanel's explicit replacement confirmation.
-            try data.write(to: url, options: .atomic)
-            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
-        } else {
-            let fd = url.withUnsafeFileSystemRepresentation {
-                open($0!, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
-            }
-            guard fd >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
-            let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-            try handle.write(contentsOf: data)
-            try handle.close()
+        let temporary = url.deletingLastPathComponent().appendingPathComponent(
+            ".disk-atlas-export-" + UUID().uuidString)
+        let fd = open(temporary.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
+        guard fd >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer {
+            try? handle.close()
+            _ = unlink(temporary.path)
         }
+        try SnapshotJSONWriter.write(self) { try handle.write(contentsOf: $0) }
+        try handle.close()
+        try Task.checkCancellation()
+        // Only the GUI passes overwrite after explicit replacement confirmation.
+        let result = overwrite ? rename(temporary.path, url.path) : link(temporary.path, url.path)
+        guard result == 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
     }
 
     public static var encoder: JSONEncoder {
@@ -107,18 +107,23 @@ public struct Snapshot: Codable, Sendable {
         return encoder
     }
 
+    static let formatByteLimit = 2 * 1024 * 1024 * 1024
+    static let decodeByteLimit = min(formatByteLimit, Int(ProcessInfo.processInfo.physicalMemory / 16))
+
     public static func load(from url: URL) throws -> Snapshot {
         let info = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
-        guard info.isRegularFile == true, (info.fileSize ?? Int.max) <= 2 * 1024 * 1024 * 1024 else {
+        guard info.isRegularFile == true, (info.fileSize ?? Int.max) <= formatByteLimit else {
             throw AtlasError.message("Нужен обычный файл снимка размером до 2 ГБ.")
         }
-        return try decode(Data(contentsOf: url))
+        try checkDecodeSize(info.fileSize ?? Int.max)
+        return try decode(Data(contentsOf: url, options: .mappedIfSafe))
     }
 
     public static func decode(_ data: Data) throws -> Snapshot {
-        guard data.count <= 2 * 1024 * 1024 * 1024 else {
+        guard data.count <= formatByteLimit else {
             throw AtlasError.message("Нужен обычный файл снимка размером до 2 ГБ.")
         }
+        try checkDecodeSize(data.count)
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         var snapshot = try decoder.decode(Snapshot.self, from: data)
@@ -128,6 +133,11 @@ public struct Snapshot: Codable, Sendable {
         try snapshot.validateEntries()
         snapshot.refreshFileKinds()
         return snapshot
+    }
+
+    private static func checkDecodeSize(_ count: Int) throws {
+        // JSONDecoder retains the input, parse map and decoded entries at the same time.
+        guard count <= decodeByteLimit else { throw AtlasError.message("Снимок слишком большой для доступной памяти.") }
     }
 }
 

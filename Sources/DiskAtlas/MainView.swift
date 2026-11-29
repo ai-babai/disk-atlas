@@ -189,6 +189,15 @@ struct MainView: View {
         }
     }
 
+    private var folderSizeLabel: String {
+        if store.logical { return L10n.text("размер файлов в папке") }
+        switch store.snapshot?.excludesSharedAPFSBlocks {
+        case .some(true): return L10n.text("занято без общих блоков APFS")
+        case .some(false): return L10n.text("занято файлами в папке")
+        case .none: return L10n.text("старый расчёт · обнови анализ")
+        }
+    }
+
     private func headingMetrics(duplicates: Bool) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 24) {
             VStack(alignment: .leading, spacing: 4) {
@@ -196,9 +205,7 @@ struct MainView: View {
                     .system(size: 33, weight: .medium, design: .rounded)
                 ).monospacedDigit().contentTransition(.numericText()).animation(
                     .easeOut(duration: 0.18), value: store.logical)
-                Text(store.logical ? L10n.text("размер файлов в папке") : L10n.text("занято файлами в папке")).font(
-                    .system(size: 10)
-                ).foregroundStyle(Palette.sub)
+                Text(folderSizeLabel).font(.system(size: 10)).foregroundStyle(Palette.sub)
             }
             VStack(alignment: .leading, spacing: 6) {
                 Text((store.folder?.fileCount ?? 0).formatted()).font(
@@ -210,10 +217,11 @@ struct MainView: View {
                 DuplicateSummary(entry: entry, store: store, session: store.duplicates).id(store.language)
             }
             Spacer(minLength: 0)
-            if let snapshot = store.snapshot, !snapshot.isComposite {
+            if let snapshot = store.snapshot, !snapshot.isComposite, snapshot.volumeTotal > 0 {
                 VStack(alignment: .trailing, spacing: 6) {
-                    Text(byteString(snapshot.volumeFree)).font(.system(size: 20, weight: .medium, design: .rounded))
-                        .monospacedDigit()
+                    Text(byteString(snapshot.volumeFree) + L10n.text(" из ") + byteString(snapshot.volumeTotal)).font(
+                        .system(size: 20, weight: .medium, design: .rounded)
+                    ).monospacedDigit()
                     Text(L10n.text("свободно на томе при сканировании")).font(.system(size: 9)).foregroundStyle(
                         Palette.sub)
                 }
@@ -383,7 +391,8 @@ struct MainView: View {
     private var progressBanner: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text(L10n.text("Сканирование…")).font(.system(size: 12, weight: .medium))
+                Text(L10n.text(store.indexingScan ? "Готовим карту…" : "Сканирование…")).font(
+                    .system(size: 12, weight: .medium))
                 Spacer()
                 Text(L10n.text("\(store.progressCount.formatted()) объектов · \(byteString(store.progressBytes))"))
                     .font(.system(size: 10, design: .monospaced))

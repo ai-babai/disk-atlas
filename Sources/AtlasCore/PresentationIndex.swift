@@ -20,19 +20,38 @@ public final class PresentationIndex: Sendable {
 
     public let facts: BranchFactsIndex
 
-    public init(_ snapshot: Snapshot) {
-        self.snapshot = snapshot
-        facts = BranchFactsIndex(snapshot)
-        allocatedChildren = Self.childOrders(snapshot.entries, logical: false)
-        logicalChildren = Self.childOrders(snapshot.entries, logical: true)
-        (traversal, ranges) = Self.traversalIndex(snapshot.entries)
-        allocatedKinds = Self.kindTotals(snapshot.entries, logical: false)
-        logicalKinds = Self.kindTotals(snapshot.entries, logical: true)
+    public convenience init(_ snapshot: Snapshot) { try! self.init(snapshot, check: {}) }
+
+    public convenience init(_ snapshot: Snapshot, cancellation: ScanCancellation?) throws {
+        let budget = ScanMemoryBudget()
+        try self.init(snapshot) {
+            try Task.checkCancellation()
+            if cancellation?.isCancelled == true { throw CancellationError() }
+            try budget.check()
+        }
     }
-    private static func childOrders(_ entries: [Entry], logical: Bool) -> [Int: [Int]] {
+
+    private init(_ snapshot: Snapshot, check: () throws -> Void) throws {
+        try check()
+        self.snapshot = snapshot
+        facts = try BranchFactsIndex(snapshot, check: check)
+        allocatedChildren = try Self.childOrders(snapshot.entries, logical: false, check: check)
+        logicalChildren = try Self.childOrders(snapshot.entries, logical: true, check: check)
+        (traversal, ranges) = try Self.traversalIndex(snapshot.entries, check: check)
+        allocatedKinds = try Self.kindTotals(snapshot.entries, logical: false, check: check)
+        logicalKinds = try Self.kindTotals(snapshot.entries, logical: true, check: check)
+        try check()
+    }
+    private static func childOrders(_ entries: [Entry], logical: Bool, check: () throws -> Void) throws -> [Int: [Int]]
+    {
         var result: [Int: [Int]] = [:]
-        for entry in entries where entry.isDirectory {
-            result[entry.id] = entry.children.sorted {
+        for entry in entries {
+            if entry.id.isMultiple(of: 4096) { try check() }
+            guard entry.isDirectory else { continue }
+            var comparisons = 0
+            result[entry.id] = try entry.children.sorted {
+                comparisons += 1
+                if comparisons.isMultiple(of: 65_536) { try check() }
                 let a = logical ? entries[$0].logicalBytes : entries[$0].bytes
                 let b = logical ? entries[$1].logicalBytes : entries[$1].bytes
                 return a == b ? entries[$0].path < entries[$1].path : a > b
@@ -40,7 +59,9 @@ public final class PresentationIndex: Sendable {
         }
         return result
     }
-    private static func traversalIndex(_ entries: [Entry]) -> ([Int], [Int: Range<Int>]) {
+    private static func traversalIndex(_ entries: [Entry], check: () throws -> Void) throws -> (
+        [Int], [Int: Range<Int>]
+    ) {
         var positions = [Int](repeating: 0, count: entries.count)
         var ranges: [Int: Range<Int>] = [:]
         var traversal: [Int] = []
@@ -51,6 +72,7 @@ public final class PresentationIndex: Sendable {
                 ranges[id] = (positions[id] + 1)..<traversal.count
                 continue
             }
+            if traversal.count.isMultiple(of: 4096) { try check() }
             positions[id] = traversal.count
             traversal.append(id)
             if entries[id].isDirectory {
@@ -60,17 +82,25 @@ public final class PresentationIndex: Sendable {
         }
         return (traversal, ranges)
     }
-    private static func kindTotals(_ entries: [Entry], logical: Bool) -> [Int: [KindTotal]] {
+    private static func kindTotals(_ entries: [Entry], logical: Bool, check: () throws -> Void) throws -> [Int:
+        [KindTotal]]
+    {
         var totals: [Int: [FileKind: Int64]] = [:]
-        for entry in entries.reversed() where entry.fileCount > 0 {
-            guard let parent = entry.parent else { continue }
+        for entry in entries.reversed() {
+            if entry.id.isMultiple(of: 4096) { try check() }
+            guard entry.fileCount > 0, let parent = entry.parent else { continue }
             if entry.isDirectory {
                 for (kind, bytes) in totals[entry.id] ?? [:] { totals[parent, default: [:]][kind, default: 0] += bytes }
             } else {
                 totals[parent, default: [:]][entry.kind, default: 0] += logical ? entry.logicalBytes : entry.bytes
             }
         }
-        return totals.mapValues { $0.map { KindTotal(kind: $0.key, bytes: $0.value) }.sorted { $0.bytes > $1.bytes } }
+        var result: [Int: [KindTotal]] = [:]
+        for (id, kinds) in totals {
+            if result.count.isMultiple(of: 4096) { try check() }
+            result[id] = kinds.map { KindTotal(kind: $0.key, bytes: $0.value) }.sorted { $0.bytes > $1.bytes }
+        }
+        return result
     }
 
     public func children(of id: Int, logical: Bool, limit: Int = .max) -> [Entry] {

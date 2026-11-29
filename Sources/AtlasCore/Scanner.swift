@@ -18,7 +18,11 @@ public final class ScanCancellation: @unchecked Sendable {
 }
 
 public struct DiskScanner: Sendable {
-    public init() {}
+    private let memoryBudget: ScanMemoryBudget
+
+    public init() { memoryBudget = ScanMemoryBudget() }
+
+    init(memoryBudget: ScanMemoryBudget) { self.memoryBudget = memoryBudget }
 
     public func scan(
         path: String, cancellation: ScanCancellation = ScanCancellation(),
@@ -85,6 +89,7 @@ public struct DiskScanner: Sendable {
     private func scanMetadata(
         paths: [String], cancellation: ScanCancellation, progress: @escaping @Sendable (ScanProgress) -> Void
     ) throws -> Snapshot {
+        try memoryBudget.check()
         let roots = try Self.normalizedRoots(paths)
         guard !roots.isEmpty else { throw AtlasError.message("Выбери хотя бы одну папку.") }
         var seenLinks = Set<String>()
@@ -97,7 +102,7 @@ public struct DiskScanner: Sendable {
             fileCount: 0, modified: start, sharedLink: false, children: [], cloudOnly: false)
         var combined = Snapshot(
             root: "/", roots: roots, created: start, elapsed: 0, volumeTotal: 0, volumeFree: 0, entries: [virtual],
-            issues: [], issueCount: 0, cancelled: false)
+            issues: [], issueCount: 0, cancelled: false, excludesSharedAPFSBlocks: false)
         for path in roots {
             if cancellation.isCancelled { break }
             let baseCount = combined.entries.count
@@ -110,19 +115,8 @@ public struct DiskScanner: Sendable {
                             entries: baseCount + update.entries, bytes: baseBytes + update.bytes,
                             currentPath: update.currentPath, metadataBytes: baseMetadata + update.metadataBytes))
                 }
-                combined.entries[0].children.append(baseCount)
-                for var node in part.entries {
-                    node.id += baseCount
-                    node.parent = node.parent.map { $0 + baseCount } ?? 0
-                    node.children = node.children.map { $0 + baseCount }
-                    combined.entries.append(node)
-                }
-                combined.entries[0].bytes += part.rootEntry.bytes
-                combined.entries[0].logicalBytes += part.rootEntry.logicalBytes
-                combined.entries[0].fileCount += part.rootEntry.fileCount
-                combined.issueCount += part.issueCount
-                combined.issues.append(contentsOf: part.issues.prefix(max(0, 200 - combined.issues.count)))
-            } catch {
+                try append(part, to: &combined, baseCount: baseCount)
+            } catch let error as ScanMemoryError { throw error } catch {
                 combined.issueCount += 1
                 if combined.issues.count < 200 {
                     combined.issues.append(ScanIssue(path: path, message: error.localizedDescription))
@@ -132,6 +126,23 @@ public struct DiskScanner: Sendable {
         combined.elapsed = Date().timeIntervalSince(start)
         combined.cancelled = cancellation.isCancelled
         return combined
+    }
+
+    private func append(_ part: Snapshot, to combined: inout Snapshot, baseCount: Int) throws {
+        combined.entries[0].children.append(baseCount)
+        for var node in part.entries {
+            if node.id.isMultiple(of: 4096) { try memoryBudget.check() }
+            node.id += baseCount
+            node.parent = node.parent.map { $0 + baseCount } ?? 0
+            node.children = node.children.map { $0 + baseCount }
+            combined.entries.append(node)
+        }
+        combined.entries[0].bytes += part.rootEntry.bytes
+        combined.entries[0].logicalBytes += part.rootEntry.logicalBytes
+        combined.entries[0].fileCount += part.rootEntry.fileCount
+        if part.excludesSharedAPFSBlocks == true { combined.excludesSharedAPFSBlocks = true }
+        combined.issueCount += part.issueCount
+        combined.issues.append(contentsOf: part.issues.prefix(max(0, 200 - combined.issues.count)))
     }
 
     private func scanOne(
@@ -151,7 +162,8 @@ public struct DiskScanner: Sendable {
         }
         var nodes: [Entry] = [entry(root, stat: rootStat, id: 0, parent: nil)]
         var directories = [root.path: 0]
-        var seenDirectories: Set<String> = ["\(rootStat.st_dev):\(rootStat.st_ino)"]
+        var seenDirectories: Set<ino_t> = [rootStat.st_ino]
+        var allocation = APFSAllocation.forVolume(at: root.path)
         var issues: [ScanIssue] = []
         var issueCount = 0
         var scannedBytes: Int64 = 0
@@ -170,64 +182,57 @@ public struct DiskScanner: Sendable {
                 })
         else { throw AtlasError.message("Не удалось прочитать папку.") }
 
-        while let url = walker.nextObject() as? URL {
-            if cancellation.isCancelled { break }
-            autoreleasepool {
-                do {
-                    let info = try metadata(url)
-                    guard info.st_dev == rootStat.st_dev else {
-                        walker.skipDescendants()
-                        issue(url.path, "Другой том: сканируется отдельно.")
-                        return
-                    }
-                    guard let parent = directories[url.deletingLastPathComponent().path] else {
-                        walker.skipDescendants()
-                        issue(url.path, "Родительская папка недоступна.")
-                        return
-                    }
-                    let id = nodes.count
-                    var node = entry(url, stat: info, id: id, parent: parent)
-                    if node.isDirectory {
-                        let key = "\(info.st_dev):\(info.st_ino)"
-                        guard seenDirectories.insert(key).inserted else {
-                            walker.skipDescendants()
-                            return
-                        }
-                        directories[url.path] = id
-                    } else if (info.st_mode & S_IFMT) == S_IFREG && info.st_nlink > 1 {
-                        let key = "\(info.st_dev):\(info.st_ino)"
-                        if !seenLinks.insert(key).inserted {
-                            node.sharedLink = true
-                            node.bytes = 0
-                            node.logicalBytes = 0
-                        }
-                    }
-                    nodes.append(node)
-                    nodes[parent].children.append(id)
-                    scannedBytes += node.bytes
-                    metadataBytes += node.estimatedMetadataBytes
-                } catch {
+        func visit(_ url: URL) {
+            do {
+                let info = try metadata(url)
+                guard info.st_dev == rootStat.st_dev else {
                     walker.skipDescendants()
-                    issue(url.path, error.localizedDescription)
+                    issue(url.path, "Другой том: сканируется отдельно.")
+                    return
                 }
-            }
-            if Date().timeIntervalSince(lastProgress) > 0.15 {
-                progress(
-                    ScanProgress(
-                        entries: nodes.count, bytes: scannedBytes, currentPath: url.path, metadataBytes: metadataBytes))
-                lastProgress = Date()
+                guard let parent = directories[url.deletingLastPathComponent().path] else {
+                    walker.skipDescendants()
+                    issue(url.path, "Родительская папка недоступна.")
+                    return
+                }
+                let id = nodes.count
+                var node = entry(url, stat: info, id: id, parent: parent)
+                if node.isDirectory {
+                    guard seenDirectories.insert(info.st_ino).inserted else {
+                        walker.skipDescendants()
+                        return
+                    }
+                    directories[node.path] = id
+                } else if (info.st_mode & S_IFMT) == S_IFREG {
+                    accountFile(&node, info: info, seenLinks: &seenLinks, allocation: &allocation)
+                }
+                nodes.append(node)
+                nodes[parent].children.append(id)
+                scannedBytes += node.bytes
+                metadataBytes += node.estimatedMetadataBytes
+            } catch {
+                walker.skipDescendants()
+                issue(url.path, error.localizedDescription)
             }
         }
-        // Aggregate once, bottom-up. Directory metadata is intentionally excluded.
-        if nodes.count > 1 {
-            for id in stride(from: nodes.count - 1, through: 1, by: -1) {
-                if let parent = nodes[id].parent {
-                    nodes[parent].bytes += nodes[id].bytes
-                    nodes[parent].logicalBytes += nodes[id].logicalBytes
-                    nodes[parent].fileCount += nodes[id].fileCount
+
+        while !cancellation.isCancelled {
+            let advanced = try autoreleasepool {
+                guard let url = walker.nextObject() as? URL else { return false }
+                visit(url)
+                if Date().timeIntervalSince(lastProgress) > 0.15 {
+                    try memoryBudget.check()
+                    progress(
+                        ScanProgress(
+                            entries: nodes.count, bytes: scannedBytes, currentPath: url.path,
+                            metadataBytes: metadataBytes))
+                    lastProgress = Date()
                 }
+                return true
             }
+            if !advanced { break }
         }
+        try aggregate(&nodes)
         let volume = try? manager.attributesOfFileSystem(forPath: root.path)
         progress(
             ScanProgress(
@@ -236,7 +241,36 @@ public struct DiskScanner: Sendable {
             root: root.path, created: start, elapsed: Date().timeIntervalSince(start),
             volumeTotal: (volume?[.systemSize] as? NSNumber)?.int64Value ?? 0,
             volumeFree: (volume?[.systemFreeSize] as? NSNumber)?.int64Value ?? 0, entries: nodes, issues: issues,
-            issueCount: issueCount, cancelled: cancellation.isCancelled)
+            issueCount: issueCount, cancelled: cancellation.isCancelled,
+            excludesSharedAPFSBlocks: allocation?.excludedBlocks ?? false)
+    }
+
+    private func aggregate(_ nodes: inout [Entry]) throws {
+        // Aggregate once, bottom-up. Directory metadata is intentionally excluded.
+        if nodes.count > 1 {
+            for id in stride(from: nodes.count - 1, through: 1, by: -1) {
+                if id.isMultiple(of: 4096) { try memoryBudget.check() }
+                if let parent = nodes[id].parent {
+                    nodes[parent].bytes += nodes[id].bytes
+                    nodes[parent].logicalBytes += nodes[id].logicalBytes
+                    nodes[parent].fileCount += nodes[id].fileCount
+                }
+            }
+        }
+    }
+
+    private func accountFile(
+        _ node: inout Entry, info: stat, seenLinks: inout Set<String>, allocation: inout APFSAllocation?
+    ) {
+        if info.st_nlink > 1, !seenLinks.insert("\(info.st_dev):\(info.st_ino)").inserted {
+            node.sharedLink = true
+            node.bytes = 0
+            node.logicalBytes = 0
+        } else if node.bytes > 0, node.cloudOnly == false,
+            let bytes = allocation?.bytes(for: node.path, allocated: node.bytes)
+        {
+            node.bytes = bytes
+        }
     }
 
     private func metadata(_ url: URL) throws -> stat {
