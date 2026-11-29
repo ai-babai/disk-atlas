@@ -5,6 +5,12 @@ created: "2026-11-07"
 ---
 # Changelog
 
+## 0.15.8 — 2026-11-29
+
+- Exclude shared APFS clone blocks from the **On disk** view. Show volume capacity and free space separately. Older snapshots are labeled with their original accounting until rescanned.
+- Limit memory use during scanning and map preparation. Stopping a scan keeps the previous result.
+- Save and export snapshots in bounded batches. Existing snapshot and history formats remain readable.
+
 ## 0.15.7 — 2026-11-25
 
 - Choose **Keep** beside a duplicate to keep that copy and mark the others in its group for Trash. You can adjust the selection before confirming the move.

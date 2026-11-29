@@ -2,7 +2,7 @@ import ArgumentParser
 import Darwin
 import Foundation
 
-let cliVersion = "0.15.7"
+let cliVersion = "0.15.8"
 
 @main struct CLIEntrypoint {
     static func main() async {
